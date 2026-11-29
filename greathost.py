@@ -1,5 +1,8 @@
 ##### greathost.py api后台协议抓取，指定名续期 ######
-##### 续期后自动确认运行状态：未启动则点启动；启动不起来则取消→重新续期→再启动 #####
+##### 流程：① 续期前先看有没有在跑 → 没跑就点启动
+#####       ② 启动不起来（不可用）→ 取消 → 重新续期 → 启动
+#####       ③ 正常续期
+#####       ④ 续期后再确认一次运行状态，没跑再点启动，仍不行则再走一次取消重建
 
 import os, re, time, json, requests
 from datetime import datetime, timezone
@@ -14,11 +17,11 @@ EMAIL = os.getenv("GREATHOST_EMAIL", "")
 PASSWORD = os.getenv("GREATHOST_PASSWORD", "")
 TELEGRAM_BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "")
 TELEGRAM_CHAT_ID = os.getenv("TELEGRAM_CHAT_ID", "")
-PROXY_URL = os.getenv("PROXY_URL", "")          # =====sock5代理可留空=====
+PROXY_URL = os.getenv("PROXY_URL", "")            # =====sock5代理可留空=====
 TARGET_NAME = os.getenv("TARGET_NAME", "nhb789")  # =====目标服务器名=====
 AUTO_RECOVER = os.getenv("AUTO_RECOVER", "1") != "0"  # 设 0 可关闭「取消→续期→启动」自愈
 START_WAIT = int(os.getenv("START_WAIT", "60"))       # 每次启动后等待秒数
-START_TRIES = int(os.getenv("START_TRIES", "2"))      # 启动尝试次数
+START_TRIES = int(os.getenv("START_TRIES", "2"))      # 每次启动尝试次数
 
 STATUS_MAP = {
     "running": ["🟢", "Running"],
@@ -132,11 +135,12 @@ class GH:
     def get_detail(self, sid):
         return self.api(f"/api/servers/{sid}").get("server", {}) or {}
 
-    def status(self, sid):
+    def status(self, sid, quiet=False):
         detail = self.get_detail(sid)
         st = (detail.get("status") or "unknown").lower()
         icon, name = STATUS_MAP.get(st, ["❓", st])
-        print(f"📋 状态核对: {TARGET_NAME} | {icon} {name} | pterodactyl={'有' if detail.get('pterodactyl') else '无'}")
+        if not quiet:
+            print(f"📋 状态核对: {TARGET_NAME} | {icon} {name} | 面板实例={'有' if detail.get('pterodactyl') else '无'}")
         return st, icon, name, detail
 
     # ---------- 电源 ----------
@@ -144,7 +148,7 @@ class GH:
         print(f"🔌 电源操作: {action}")
         return self.api(f"/api/servers/{sid}/power", "POST", {"action": action})
 
-    # ---------- 续期 ----------
+    # ---------- 续期 / 取消 ----------
     def get_renew_info(self, sid):
         data = self.api(f"/api/renewal/contracts/{sid}")
         return data.get("contract", {}).get("renewalInfo") or data.get("renewalInfo", {})
@@ -169,27 +173,53 @@ class GH:
         self.d.quit()
 
 
-def ensure_running(gh, sid, tag=""):
-    """确保服务器处于 running：不在跑就点启动，最多试 START_TRIES 次"""
-    st, icon, name, _ = gh.status(sid)
+def check_and_start(gh, sid, tag=""):
+    """检查状态；没在跑就点启动。返回 (是否 running, 状态, 是否判定为不可用)"""
+    st, icon, name, detail = gh.status(sid)
+    if st == "running":
+        return True, st, False
+
+    unusable = False
     for i in range(1, START_TRIES + 1):
-        if st == "running":
-            print(f"✅{tag} 状态正常: running")
-            return True, st
         print(f"▶️{tag} 当前 {st}，第 {i}/{START_TRIES} 次点击启动...")
         res = gh.power(sid, "start")
-        print(f"   启动响应: success={res.get('success')} msg={res.get('message','')}")
-        if res.get("success"):
-            print(f"   ⏳ 等待 {START_WAIT}s 观察状态...")
-            time.sleep(START_WAIT)
-            st, icon, name, _ = gh.status(sid)
-            if st == "running":
-                return True, st
-        else:
-            # 接口直接报错（比如面板里没有实例），没必要再干等
-            time.sleep(5)
-            st, icon, name, _ = gh.status(sid)
-    return st == "running", st
+        print(f"   启动响应: success={res.get('success')} msg={res.get('message', '')}")
+        if not res.get("success"):
+            # 接口直接拒绝（面板里没实例 / 已挂起），视为不可用，不再空等
+            unusable = True
+            break
+        print(f"   ⏳ 等待 {START_WAIT}s 观察状态...")
+        time.sleep(START_WAIT)
+        st, icon, name, detail = gh.status(sid)
+        if st == "running":
+            return True, st, False
+
+    if st in BAD_STATES:
+        unusable = True
+    return st == "running", st, unusable
+
+
+def rebuild(gh, sid, tag=""):
+    """不可用流程：取消 → 重新续期 → 启动"""
+    print(f"\n===== {tag} 进入「取消 → 续期 → 启动」流程 =====")
+    c = gh.cancel(sid)
+    print(f"🗑️ 取消响应: success={c.get('success')} msg={c.get('message', '')}")
+    if not c.get("success"):
+        print("⚠️ 取消失败（面板里没有实例），跳过重建，需人工到后台处理")
+        st, icon, name, _ = gh.status(sid)
+        return False, st, icon, name, c, {"success": False, "message": "取消失败，已跳过续期"}
+    time.sleep(15)
+
+    r = gh.renew(sid)
+    print(f"🚀 重新续期响应: success={r.get('success')} msg={r.get('message', '')}")
+    time.sleep(10)
+
+    p = gh.power(sid, "start")
+    print(f"🔌 启动响应: success={p.get('success')} msg={p.get('message', '')}")
+    time.sleep(START_WAIT)
+
+    st, icon, name, _ = gh.status(sid)
+    return (st == "running"), st, icon, name, c, r
 
 
 def run():
@@ -203,21 +233,43 @@ def run():
         sid = srv["id"]
         print(f"✅ 已锁定目标服务器: {TARGET_NAME} (ID: {sid})")
 
-        st, icon, stname, detail = gh.status(sid)
-        status_disp = f"{icon} {stname}"
+        notes = []   # 过程记录，最后一起发
 
+        # ================= 阶段 1：续期前先确认是否在跑 =================
+        print("\n===== 阶段 1：续期前状态检查 =====")
+        st0, icon0, name0, _ = gh.status(sid)
+        alive, st, unusable = check_and_start(gh, sid, tag="[续期前]")
+        rebuilt = False
+
+        if alive and st0 != "running":
+            notes.append(("▶️", "续期前处理", f"{icon0} {name0} → 已补启动"))
+        elif not alive:
+            if not AUTO_RECOVER:
+                send_notice("dead", [
+                    ("📛", "服务器名称", TARGET_NAME),
+                    ("🆔", "ID", f"<code>{sid}</code>"),
+                    ("🚀", "服务器状态", st),
+                    ("💡", "提示", "续期前启动失败，AUTO_RECOVER=0 未执行取消重建"),
+                ])
+                return
+            ok, st, icon, name, c, r = rebuild(gh, sid, tag="续期前")
+            rebuilt = True
+            if c.get("success"):
+                notes.append(("🗑️", "续期前处理", f"{st0} 起不来 → 已取消重建 → {icon} {name}"))
+            else:
+                notes.append(("🚨", "续期前处理", f"{st0} 起不来，且取消失败（面板无实例），需人工处理"))
+
+        # ================= 阶段 2：正常续期 =================
+        print("\n===== 阶段 2：续期 =====")
         info = gh.get_renew_info(sid)
         before = calculate_hours(info.get("nextRenewalDate"))
-
-        # ---------- 1. 续期 ----------
         btn = gh.get_btn(sid)
         print(f"🔘 按钮状态: '{btn}' | 剩余: {before}h")
-        renew_kind = None
 
         if "Wait" in btn:
             m = re.search(r"Wait\s+(\d+\s+\w+)", btn)
-            renew_kind = "cooldown"
-            renew_fields = [
+            kind = "cooldown"
+            fields = [
                 ("📛", "服务器名称", TARGET_NAME),
                 ("🆔", "ID", f"<code>{sid}</code>"),
                 ("⏳", "冷却时间", m.group(1) if m else btn),
@@ -231,17 +283,17 @@ def run():
             print(f"📡 续期响应: {ok} | next={res.get('details',{}).get('nextRenewalDate')} | msg={msg}")
 
             if ok and after > before:
-                renew_kind = "renew_success"
-                renew_fields = [
+                kind = "renew_success"
+                fields = [
                     ("📛", "服务器名称", TARGET_NAME),
                     ("🆔", "ID", f"<code>{sid}</code>"),
                     ("⏰", "增加时间", f"{before} ➔ {after}h"),
                     ("💡", "提示", msg),
                     ("🌐", "落地 IP", f"<code>{ip}</code>"),
                 ]
-            elif "5 d" in msg or before > 108:
-                renew_kind = "maxed_out"
-                renew_fields = [
+            elif "5 d" in msg or "5 días" in msg or "5 dias" in msg or before > 108:
+                kind = "maxed_out"
+                fields = [
                     ("📛", "服务器名称", TARGET_NAME),
                     ("🆔", "ID", f"<code>{sid}</code>"),
                     ("⏰", "剩余时间", f"{after}h"),
@@ -249,8 +301,8 @@ def run():
                     ("🌐", "落地 IP", f"<code>{ip}</code>"),
                 ]
             else:
-                renew_kind = "renew_failed"
-                renew_fields = [
+                kind = "renew_failed"
+                fields = [
                     ("📛", "服务器名称", TARGET_NAME),
                     ("🆔", "ID", f"<code>{sid}</code>"),
                     ("⏰", "剩余时间", f"{before}h"),
@@ -258,61 +310,33 @@ def run():
                     ("🌐", "落地 IP", f"<code>{ip}</code>"),
                 ]
 
-        # ---------- 2. 续期后确认运行状态 ----------
-        print("\n===== 续期完成，开始核对运行状态 =====")
-        alive, st2 = ensure_running(gh, sid)
+        # ================= 阶段 3：续期后再确认一次 =================
+        print("\n===== 阶段 3：续期后状态确认 =====")
+        st1, icon1, name1, _ = gh.status(sid)
+        alive2, st2, unusable2 = check_and_start(gh, sid, tag="[续期后]")
 
-        if alive:
-            _, icon2, name2, _ = gh.status(sid)
-            fields = renew_fields + [("🚀", "服务器状态", f"{icon2} {name2}")]
-            if st != "running":
-                fields.append(("✅", "处理结果", "检测到未运行，已自动补启动"))
-                send_notice("started", fields)
+        if alive2 and st1 != "running":
+            notes.append(("▶️", "续期后处理", f"{icon1} {name1} → 已补启动"))
+        elif not alive2 and not rebuilt:
+            if AUTO_RECOVER:
+                ok, st2, icon2, name2, c, r = rebuild(gh, sid, tag="续期后")
+                if c.get("success"):
+                    notes.append(("🗑️", "续期后处理", f"{st1} 起不来 → 已取消重建 → {icon2} {name2}"))
+                else:
+                    notes.append(("🚨", "续期后处理", f"{st1} 起不来，且取消失败（面板无实例），需人工处理"))
             else:
-                send_notice(renew_kind, fields)
-            return
+                notes.append(("🚨", "续期后处理", f"{st1} 起不来，AUTO_RECOVER=0 未处理"))
 
-        # ---------- 3. 起不来：取消 → 重新续期 → 启动 ----------
-        print(f"\n===== 启动失败（状态 {st2}），进入取消重建流程 =====")
-        if not AUTO_RECOVER:
-            send_notice("dead", [
-                ("📛", "服务器名称", TARGET_NAME),
-                ("🆔", "ID", f"<code>{sid}</code>"),
-                ("🚀", "服务器状态", st2),
-                ("💡", "提示", "启动失败，AUTO_RECOVER=0 未执行取消重建"),
-            ])
-            return
+        # ================= 汇总通知 =================
+        _, iconF, nameF, _ = gh.status(sid)
+        fields = fields + notes + [("🚀", "最终状态", f"{iconF} {nameF}")]
 
-        c = gh.cancel(sid)
-        print(f"🗑️ 取消响应: success={c.get('success')} msg={c.get('message','')}")
-        time.sleep(15)
+        if "Wait" not in btn and kind == "renew_success" and notes:
+            kind = "started"
+        if any(n[0] == "🗑️" for n in notes):
+            kind = "recovered" if iconF == "🟢" else "dead"
 
-        r = gh.renew(sid)
-        print(f"🚀 重新续期响应: success={r.get('success')} msg={r.get('message','')}")
-        time.sleep(10)
-
-        gh.power(sid, "start")
-        time.sleep(START_WAIT)
-        st3, icon3, name3, detail3 = gh.status(sid)
-
-        if st3 == "running":
-            send_notice("recovered", [
-                ("📛", "服务器名称", TARGET_NAME),
-                ("🆔", "ID", f"<code>{sid}</code>"),
-                ("🗑️", "取消结果", str(c.get("success"))),
-                ("🚀", "续期结果", str(r.get("success"))),
-                ("✅", "当前状态", f"{icon3} {name3}"),
-                ("🌐", "落地 IP", f"<code>{ip}</code>"),
-            ])
-        else:
-            send_notice("dead", [
-                ("📛", "服务器名称", TARGET_NAME),
-                ("🆔", "ID", f"<code>{sid}</code>"),
-                ("🗑️", "取消结果", str(c.get("success"))),
-                ("🚀", "续期结果", str(r.get("success"))),
-                ("🚨", "当前状态", f"{icon3} {name3}"),
-                ("💡", "提示", "取消重建后仍未启动，需手动到面板处理"),
-            ])
+        send_notice(kind, fields)
 
     except Exception as e:
         print(f"🚨 运行异常: {e}")
