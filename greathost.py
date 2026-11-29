@@ -224,8 +224,8 @@ class GH:
         self.d.quit()
 
 
-def check_and_start(gh, sid, tag=""):
-    """检查状态；没在跑就点启动。返回 (是否 running, 最终状态)"""
+def check_and_start(gh, sid, tag="", patient=False):
+    """检查状态；没在跑就点启动。patient=True 时被拒也会等一轮再试（续期后实例可能刚重建）"""
     st, icon, name, detail = gh.status(sid)
     if st == "running":
         return True, st
@@ -235,7 +235,14 @@ def check_and_start(gh, sid, tag=""):
         res = gh.power(sid, "start")
         print(f"   启动响应: success={res.get('success')} msg={res.get('message', '')}")
         if not res.get("success"):
-            # 接口直接拒绝（面板里没实例），再点也是白点
+            if patient and i < START_TRIES:
+                print(f"   ⏳ 启动被拒，{START_WAIT}s 后再试一次...")
+                time.sleep(START_WAIT)
+                st, icon, name, detail = gh.status(sid)
+                if st == "running":
+                    return True, st
+                continue
+            # 面板里没实例，再点也是白点
             print("   ⚠️ 启动接口拒绝，停止重试")
             break
         print(f"   ⏳ 等待 {START_WAIT}s 观察状态...")
@@ -333,10 +340,16 @@ def run():
 
         # ================= 阶段 3：续期后再确认一次 =================
         print("\n===== 阶段 3：续期后状态确认 =====")
-        addr2, addr_ok2 = gh.wait_address()
+        # 续期成功后站点要重建面板实例，地址从 Pending 变成真实域名通常要几分钟，
+        # 这里给更长的等待窗口，避免刚续完就去点启动而拿到 "Failed to send power action"
+        if kind == "renew_success":
+            print("⏳ 续期成功，等待面板实例重建（地址变成真实域名）...")
+            addr2, addr_ok2 = gh.wait_address(tries=ADDR_TRIES * 3, interval=ADDR_INTERVAL)
+        else:
+            addr2, addr_ok2 = gh.wait_address()
         print(f"🌐 地址: '{addr2}' | 可用={addr_ok2}")
         st1, icon1, name1, _ = gh.status(sid)
-        alive2, st2 = check_and_start(gh, sid, tag="[续期后]")
+        alive2, st2 = check_and_start(gh, sid, tag="[续期后]", patient=(kind == "renew_success"))
         if alive2 and st1 != "running":
             notes.append(("▶️", "续期后处理", f"{icon1} {name1} → 已点启动，现在 🟢 Running"))
         elif not alive2:
