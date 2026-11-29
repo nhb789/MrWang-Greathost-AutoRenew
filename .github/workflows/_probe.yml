@@ -25,6 +25,6 @@ jobs:
         env:
           GREATHOST_EMAIL: ${{ secrets.GREATHOST_EMAIL }}
           GREATHOST_PASSWORD: ${{ secrets.GREATHOST_PASSWORD }}
-          PROXY_URL: ${{ secrets.PROXY_URL }}
-          TARGET_NAME: ${{ secrets.TARGET_NAME }}
+
+          TARGET_NAME: nhb789
         run: python probe.py
