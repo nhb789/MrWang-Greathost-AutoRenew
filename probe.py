@@ -1,4 +1,4 @@
-import os, json, time, re
+import os, json, time, re, requests
 from seleniumwire import webdriver
 from selenium.webdriver.chrome.options import Options
 from selenium.webdriver.common.by import By
@@ -7,102 +7,73 @@ from selenium.webdriver.support import expected_conditions as EC
 
 EMAIL = os.getenv("GREATHOST_EMAIL", "")
 PASSWORD = os.getenv("GREATHOST_PASSWORD", "")
-PROXY_URL = os.getenv("PROXY_URL", "")
 TARGET = os.getenv("TARGET_NAME", "nhb789")
 
 opts = Options()
-opts.add_argument("--headless=new")
-opts.add_argument("--no-sandbox")
+opts.add_argument("--headless=new"); opts.add_argument("--no-sandbox")
 opts.add_argument("--window-size=1600,1400")
-proxy = {'proxy': {'http': PROXY_URL, 'https': PROXY_URL}} if PROXY_URL else None
-d = webdriver.Chrome(options=opts, seleniumwire_options=proxy)
+d = webdriver.Chrome(options=opts)
 w = WebDriverWait(d, 30)
-SKIP = ('.css', '.js', '.png', '.jpg', '.jpeg', '.svg', '.woff', '.ico',
-        'cloudflare', 'google', 'gstatic', 'fonts', 'beacon')
-
-def dump(tag):
-    print(f"\n===== REQUESTS [{tag}] =====", flush=True)
-    seen = set()
-    for r in d.requests:
-        u = r.url
-        if any(x in u for x in SKIP) or u in seen:
-            continue
-        seen.add(u)
-        body = ''
-        try:
-            if r.response and r.response.body:
-                b = r.response.body
-                body = (b[:260].decode('utf-8', 'ignore') if isinstance(b, bytes) else str(b)[:260])
-        except Exception:
-            pass
-        code = r.response.status_code if r.response else '?'
-        print(f"{r.method} {u} -> {code} | {body[:220]}", flush=True)
-
-def buttons(tag):
-    print(f"\n===== BUTTONS [{tag}] =====", flush=True)
-    for el in d.find_elements(By.CSS_SELECTOR, "button, a.btn, [role='button'], .btn-start, .action-start"):
-        try:
-            t = (el.text or '').strip().replace('\n', ' ')
-            i = el.get_attribute('id') or ''
-            c = (el.get_attribute('class') or '')[:60]
-            h = el.get_attribute('href') or ''
-            if t or i or c:
-                print(f"  <{el.tag_name}> id='{i}' class='{c}' text='{t[:50]}' href='{h[:80]}'", flush=True)
-        except Exception:
-            pass
 
 d.get("https://greathost.es/login")
 w.until(EC.presence_of_element_located((By.NAME, "email"))).send_keys(EMAIL)
 d.find_element(By.NAME, "password").send_keys(PASSWORD)
 d.find_element(By.CSS_SELECTOR, "button[type='submit']").click()
 w.until(EC.url_contains("/dashboard"))
+time.sleep(4)
 print("LOGIN OK", flush=True)
-time.sleep(3)
 
-dump("dashboard")
-buttons("dashboard")
-print("\n===== BODY dashboard =====", flush=True)
-print(d.find_element(By.TAG_NAME, "body").text[:2500], flush=True)
+token = d.execute_script("return localStorage.getItem('token')||localStorage.getItem('authToken')||sessionStorage.getItem('token')||''")
+print("TOKEN FOUND:", bool(token), flush=True)
+H = {"Authorization": "Bearer " + token} if token else {}
 
-servers = d.execute_script("return fetch('/api/servers').then(r=>r.json()).catch(e=>({err:e.toString()}))")
-print("\n===== /api/servers =====", flush=True)
-print(json.dumps(servers)[:2000], flush=True)
+srv = requests.get("https://greathost.es/api/servers", headers=H, timeout=20).json()
+print("\n=== /api/servers ===", flush=True)
+print(json.dumps(srv, ensure_ascii=False)[:2500], flush=True)
 
 sid = None
-for s in (servers or {}).get('servers', []):
-    if s.get('name') == TARGET:
-        sid = s.get('id')
+for s in srv.get('servers', []):
+    if s.get('name') == TARGET: sid = s.get('id')
 print("SID:", sid, flush=True)
 
 if sid:
-    info = d.execute_script(f"return fetch('/api/servers/{sid}/information').then(r=>r.json()).catch(e=>({{err:e.toString()}}))")
-    print("\n===== information =====", flush=True)
-    print(json.dumps(info)[:1500], flush=True)
+    for ep in [f"/api/servers/{sid}", f"/api/servers/{sid}/information"]:
+        r = requests.get("https://greathost.es"+ep, headers=H, timeout=20)
+        print(f"\n=== GET {ep} -> {r.status_code} ===", flush=True)
+        print(r.text[:1200], flush=True)
 
-    for path in [f"/contracts/{sid}", f"/servers/{sid}", f"/services/{sid}", f"/dashboard/servers/{sid}"]:
+print("\n=== BODY TEXT ===", flush=True)
+print(d.find_element(By.TAG_NAME, "body").text[:3000], flush=True)
+
+src = d.page_source
+print("\n=== SRC LEN ===", len(src), flush=True)
+keys = ["power-action-btn", "btn-start", "btn-stop", "power", "cancelServer", "cancel-server", "Show Cancelled", "showCancelled"]
+for k in keys:
+    for m in list(re.finditer(re.escape(k), src))[:3]:
+        seg = src[max(0, m.start()-500): m.start()+700]
+        seg = re.sub(r'\s+', ' ', seg)
+        print(f"\n--- [{k}] ---\n{seg[:1100]}", flush=True)
+
+# 点击 start 按钮观察请求
+before = len(d.requests)
+try:
+    btn = d.find_element(By.CSS_SELECTOR, "button.btn-start, .power-action-btn.btn-start")
+    print("\nSTART BTN found, clicking...", flush=True)
+    d.execute_script("arguments[0].click();", btn)
+    time.sleep(5)
+    for r in d.requests[before:]:
+        u = r.url
+        if any(x in u for x in ('.css','.js','.png','.svg','cloudflare','google')):
+            continue
+        body = ''
         try:
-            d.get("https://greathost.es" + path)
-            time.sleep(3)
-            print(f"\n##### PAGE {path} -> {d.current_url}", flush=True)
-            buttons(path)
-            print("TEXT:", d.find_element(By.TAG_NAME, "body").text[:1200], flush=True)
-        except Exception as e:
-            print("ERR", path, e, flush=True)
+            if r.response and r.response.body:
+                b = r.response.body
+                body = b[:300].decode('utf-8','ignore')
+        except Exception: pass
+        print(f"REQ {r.method} {u} -> {r.response.status_code if r.response else '?'} | {body[:250]}", flush=True)
+except Exception as e:
+    print("no start btn:", e, flush=True)
 
-# 安全探测：GET 候选端点，404=不存在，405/200=存在
-print("\n===== ENDPOINT PROBE =====", flush=True)
-cands = []
-if sid:
-    for suffix in ["start", "stop", "restart", "cancel", "terminate", "delete",
-                   "power", "power/start", "power/stop", "suspend", "resume", "status"]:
-        cands.append(f"/api/servers/{sid}/{suffix}")
-    cands += [f"/api/servers/{sid}", f"/api/renewal/contracts/{sid}/cancel"]
-for ep in cands:
-    r = d.execute_script(
-        "const u=arguments[0];"
-        "return fetch(u,{method:'GET'}).then(r=>r.status+' '+u).catch(e=>'ERR '+e.toString()+' '+u)", ep)
-    print("PROBE", r, flush=True)
-
-dump("all")
 d.quit()
 print("DONE", flush=True)
