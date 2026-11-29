@@ -12,32 +12,32 @@ d.get("https://greathost.es/login")
 w.until(EC.presence_of_element_located((By.NAME,"email"))).send_keys(EMAIL)
 d.find_element(By.NAME,"password").send_keys(PASSWORD)
 d.find_element(By.CSS_SELECTOR,"button[type='submit']").click()
-w.until(EC.url_contains("/dashboard")); time.sleep(4)
+w.until(EC.url_contains("/dashboard")); time.sleep(5)
 print("LOGIN OK", flush=True)
-
-def jsget(p):
-    return d.execute_script("return fetch(arguments[0],{credentials:'include'}).then(r=>r.text()).catch(e=>'ERR '+e.toString())", p)
-
-print("\n===== /api/servers RAW =====", flush=True)
-print(jsget("/api/servers"), flush=True)
-
-sid="12bc87d3-c9ce-41b2-b589-633cebcd60ed"
-for ep in [f"/api/servers/{sid}", f"/api/servers/{sid}/connection", f"/api/renewal/contracts/{sid}"]:
-    print(f"\n===== {ep} =====", flush=True)
-    print(jsget(ep)[:1500], flush=True)
-
 src=d.page_source
-print("\n===== createServerCard =====", flush=True)
-for m in list(re.finditer(r'function createServerCard[\s\S]{0,3000}', src))[:1]:
-    print(re.sub(r'\s+',' ',m.group(0))[:3000], flush=True)
 
-print("\n===== ADDRESS 片段 =====", flush=True)
-for m in list(re.finditer(r'.{250}ADDRESS.{600}', src, re.I))[:2]:
-    print(re.sub(r'\s+',' ',m.group(0))[:900], flush=True); print("-----", flush=True)
+print("\n##### Pending 上下文 #####", flush=True)
+for m in list(re.finditer(r'.{500}Pending.{500}', src, re.I))[:3]:
+    print(re.sub(r'\s+',' ',m.group(0))[:1100], flush=True); print("-----", flush=True)
 
-print("\n===== 卡片实际文本 =====", flush=True)
+print("\n##### address 出现处 #####", flush=True)
+for m in list(re.finditer(r'.{150}(address|Address|ADDRESS).{250}', src))[:12]:
+    seg=re.sub(r'\s+',' ',m.group(0))
+    if 'email' in seg.lower() and 'server' not in seg.lower(): continue
+    print(seg[:420], flush=True); print("..", flush=True)
+
+print("\n##### 卡片 innerHTML #####", flush=True)
 try:
-    print(d.find_element(By.CSS_SELECTOR,".server-card").text[:800], flush=True)
-except Exception as e:
-    print("no card", e, flush=True)
+    c=d.find_element(By.CSS_SELECTOR,".server-card")
+    html=c.get_attribute('innerHTML')
+    html=re.sub(r'<svg[\s\S]*?</svg>','[svg]',html)
+    print(re.sub(r'\s+',' ',html)[:2500], flush=True)
+except Exception as e: print("no card", e, flush=True)
+
+print("\n##### 卡片上 address 元素 #####", flush=True)
+for sel in ['.server-address','[data-address]','.address','.info-value','.server-info-value']:
+    try:
+        for el in d.find_elements(By.CSS_SELECTOR, sel)[:6]:
+            print(f"{sel} -> '{el.text.strip()[:60]}' | html={el.get_attribute('outerHTML')[:200]}", flush=True)
+    except Exception as e: pass
 d.quit(); print("DONE", flush=True)
