@@ -22,6 +22,10 @@ TARGET_NAME = os.getenv("TARGET_NAME", "nhb789")  # =====目标服务器名=====
 START_WAIT = int(os.getenv("START_WAIT", "60"))   # 每次启动后等待秒数
 START_TRIES = int(os.getenv("START_TRIES", "2"))  # 每次启动尝试次数
 
+# 地址（Address）字段的判定词：Pending=还在创建，需要等；下面这些=真不可用
+PENDING_WORDS = ("pending",)
+UNAVAILABLE_WORDS = ("unavailable", "no disponible", "not available", "不可用", "n/a", "error", "failed")
+
 STATUS_MAP = {
     "running": ["🟢", "Running"],
     "starting": ["🟡", "Starting"],
@@ -146,6 +150,50 @@ class GH:
             print(f"📋 状态核对: {TARGET_NAME} | {icon} {name} | 面板实例={'有' if detail.get('pterodactyl') else '无'}")
         return st, icon, name, detail
 
+    # ---------- 地址 ----------
+    def read_address(self, sid=None):
+        """从 dashboard 卡片读 Address 字段（站点没给 API，只能读页面）"""
+        try:
+            if "dashboard" not in self.d.current_url:
+                self.d.get("https://greathost.es/dashboard")
+                time.sleep(3)
+            for card in self.d.find_elements(By.CSS_SELECTOR, ".server-card"):
+                try:
+                    name = card.find_element(By.CSS_SELECTOR, ".server-name").text.strip()
+                except Exception:
+                    continue
+                if name != TARGET_NAME:
+                    continue
+                for item in card.find_elements(By.CSS_SELECTOR, ".info-item"):
+                    try:
+                        label = item.find_element(By.CSS_SELECTOR, ".info-label").text.strip().lower()
+                        if label == "address":
+                            return item.find_element(By.CSS_SELECTOR, ".info-value").text.strip()
+                    except Exception:
+                        continue
+        except Exception as e:
+            print(f"⚠️ 读取地址失败: {e}")
+        return ""
+
+    def wait_address(self, tries=5, interval=20):
+        """Pending 时等它变成真实域名；返回 (地址文本, 是否可用)"""
+        addr = ""
+        for i in range(1, tries + 1):
+            addr = self.read_address()
+            low = (addr or "").lower()
+            if addr and not any(w in low for w in PENDING_WORDS):
+                break
+            print(f"🌐 地址还是 '{addr}'，等待创建（{i}/{tries}）...")
+            time.sleep(interval)
+        low = (addr or "").lower()
+        if not addr:
+            return addr, False
+        if any(w in low for w in UNAVAILABLE_WORDS):
+            return addr, False
+        if any(w in low for w in PENDING_WORDS):
+            return addr, False
+        return addr, True
+
     # ---------- 电源 ----------
     def power(self, sid, action):
         print(f"🔌 电源操作: {action}")
@@ -216,6 +264,11 @@ def run():
 
         # ================= 阶段 1：续期前先确认是否在跑 =================
         print("\n===== 阶段 1：续期前状态检查 =====")
+        addr, addr_ok = gh.wait_address()
+        print(f"🌐 地址: '{addr}' | 可用={addr_ok}")
+        if not addr_ok:
+            notes.append(("🌐", "地址状态", f"'{addr}'（Pending 会等，显示不可用即为不可用）"))
+
         st0, icon0, name0, _ = gh.status(sid)
         alive, st = check_and_start(gh, sid, tag="[续期前]")
         if alive and st0 != "running":
@@ -276,12 +329,16 @@ def run():
 
         # ================= 阶段 3：续期后再确认一次 =================
         print("\n===== 阶段 3：续期后状态确认 =====")
+        addr2, addr_ok2 = gh.wait_address()
+        print(f"🌐 地址: '{addr2}' | 可用={addr_ok2}")
         st1, icon1, name1, _ = gh.status(sid)
         alive2, st2 = check_and_start(gh, sid, tag="[续期后]")
         if alive2 and st1 != "running":
             notes.append(("▶️", "续期后处理", f"{icon1} {name1} → 已点启动，现在 🟢 Running"))
         elif not alive2:
             notes.append(("⚠️", "续期后处理", f"{icon1} {name1} 启动未成功，请到后台手动处理"))
+        if addr2 and addr2 != addr:
+            notes.append(("🌐", "续期后地址", addr2))
 
         # ================= 汇总通知 =================
         _, iconF, nameF, _ = gh.status(sid)
