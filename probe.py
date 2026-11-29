@@ -13,30 +13,49 @@ w.until(EC.presence_of_element_located((By.NAME, "email"))).send_keys(EMAIL)
 d.find_element(By.NAME, "password").send_keys(PASSWORD)
 d.find_element(By.CSS_SELECTOR, "button[type='submit']").click()
 w.until(EC.url_contains("/dashboard")); time.sleep(4)
-src = d.page_source
-print("LOGIN OK, SRC", len(src), flush=True)
+print("LOGIN OK", flush=True)
 
-def show(label, pat, n=2, span=1500):
+def jsget(path):
+    return d.execute_script("return fetch(arguments[0],{credentials:'include'}).then(r=>r.text()).catch(e=>'ERR '+e.toString())", path)
+
+def show(label, pat, n=2, span=1400):
+    src = d.page_source
     print(f"\n########## {label} ##########", flush=True)
-    for m in list(re.finditer(pat, src, re.S))[:n]:
-        seg = re.sub(r'\s+', ' ', m.group(0))[:span]
-        print(seg, flush=True)
-        print("-----", flush=True)
+    hits = list(re.finditer(pat, src, re.S))[:n]
+    if not hits: print("(none)", flush=True)
+    for m in hits:
+        print(re.sub(r'\s+', ' ', m.group(0))[:span], flush=True); print("-----", flush=True)
 
-show("handleQuickPower", r'function handleQuickPower[\s\S]{0,1400}')
-show("powerFetch", r'[^;]{0,300}/power[^;]{0,400}', 4)
-show("cancelFunc", r'(?:function|const|async)\s+(?:cancelServer|cancelService|cancelContract)[\s\S]{0,900}', 3)
-show("cancelApi", r'[^;]{0,200}(?:/cancel|cancel-)[^;]{0,300}', 4)
-show("isServerCancelled", r'function isServerCancelled[\s\S]{0,400}', 1)
+show("sendPowerAction", r'sendPowerAction\s*[:(=][\s\S]{0,900}', 3)
+show("createServerApi", r'[^;]{0,150}(?:method:\s*.POST.[^;]{0,150}/api/servers|/api/servers[^;]{0,200}method)[^;]{0,200}', 3)
 
-print("\n########## ALL /api/ PATHS ##########", flush=True)
-for p in sorted(set(re.findall(r"['\"`](/api/[A-Za-z0-9_\-/${}.:]*?)['\"`]", src))):
-    print(" ", p, flush=True)
+print("\n########## GET /api/servers ##########", flush=True)
+print(jsget("/api/servers")[:1500], flush=True)
 
-print("\n########## SERVER CARD HTML ##########", flush=True)
-m = re.search(r'<div class="server-card[\s\S]{0,3000}?</div>\s*</div>', src)
-if m:
-    t = re.sub(r'\s+', ' ', m.group(0))
-    t = re.sub(r'<svg[\s\S]*?</svg>', '[svg]', t)
-    print(t[:2500], flush=True)
+sid = "12bc87d3-c9ce-41b2-b589-633cebcd60ed"
+for ep in [f"/api/servers/{sid}", f"/api/renewal/contracts/{sid}", f"/api/servers/vps/{sid}/status"]:
+    print(f"\n########## GET {ep} ##########", flush=True)
+    print(jsget(ep)[:1200], flush=True)
+
+print("\n########## CONTRACTS PAGE ##########", flush=True)
+d.get(f"https://greathost.es/contracts/{sid}"); time.sleep(4)
+print("URL:", d.current_url, flush=True)
+print("TEXT:", d.find_element(By.TAG_NAME, "body").text[:1800], flush=True)
+print("BUTTONS:", flush=True)
+for el in d.find_elements(By.CSS_SELECTOR, "button, a.btn, [onclick]"):
+    try:
+        t = (el.text or '').strip().replace('\n', ' ')
+        oc = (el.get_attribute('onclick') or '')[:80]
+        i = el.get_attribute('id') or ''
+        c = (el.get_attribute('class') or '')[:50]
+        if t or oc or i:
+            print(f"  id='{i}' class='{c}' text='{t[:40]}' onclick='{oc}'", flush=True)
+    except Exception: pass
+show("cancelOnContract", r'[^;]{0,120}cancel[^;]{0,200}', 6, 400)
+
+print("\n########## CONTRACTS PAGE REQUESTS ##########", flush=True)
+for r in d.requests:
+    u = r.url
+    if '/api/' in u and not any(x in u for x in ('.css', '.js', '.png', '.svg')):
+        print(f"{r.method} {u}", flush=True)
 d.quit(); print("DONE", flush=True)
