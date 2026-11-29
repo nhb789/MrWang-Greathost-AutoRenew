@@ -127,6 +127,11 @@ class GH:
     def get_server(self):
         servers = self.api("/api/servers").get("servers", []) or []
         print(f"📦 账号下共 {len(servers)} 台服务器: {[s.get('name') for s in servers]}")
+        for s in servers:
+            ri = s.get("renewalInfo") or {}
+            print(f"   · {s.get('name')} | status={s.get('status')} | "
+                  f"面板实例={'有' if s.get('pterodactyl') else '无'} | "
+                  f"cancelledAt={ri.get('cancelledAt')} | lastRenewal={ri.get('lastRenewalDate')}")
         return next((s for s in servers if s.get("name") == TARGET_NAME), None)
 
     # ---------- 状态 ----------
