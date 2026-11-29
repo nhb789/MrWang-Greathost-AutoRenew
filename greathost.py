@@ -21,6 +21,8 @@ PROXY_URL = os.getenv("PROXY_URL", "")            # =====sock5代理可留空===
 TARGET_NAME = os.getenv("TARGET_NAME", "nhb789")  # =====目标服务器名=====
 START_WAIT = int(os.getenv("START_WAIT", "60"))   # 每次启动后等待秒数
 START_TRIES = int(os.getenv("START_TRIES", "2"))  # 每次启动尝试次数
+ADDR_TRIES = int(os.getenv("ADDR_TRIES", "5"))    # 地址 Pending 时最多等几轮
+ADDR_INTERVAL = int(os.getenv("ADDR_INTERVAL", "20"))  # 每轮间隔秒数
 
 # 地址（Address）字段的判定词：Pending=还在创建，需要等；下面这些=真不可用
 PENDING_WORDS = ("pending",)
@@ -175,8 +177,10 @@ class GH:
             print(f"⚠️ 读取地址失败: {e}")
         return ""
 
-    def wait_address(self, tries=5, interval=20):
+    def wait_address(self, tries=None, interval=None):
         """Pending 时等它变成真实域名；返回 (地址文本, 是否可用)"""
+        tries = tries or ADDR_TRIES
+        interval = interval or ADDR_INTERVAL
         addr = ""
         for i in range(1, tries + 1):
             addr = self.read_address()
